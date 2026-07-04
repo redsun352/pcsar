@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>ArkeoSAR Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css"/>
+<style>
+  html, body, #map { height:100%; margin:0; background:#111827; }
+  .coordBox{position:absolute;right:10px;bottom:8px;z-index:1000;background:rgba(15,23,42,.88);color:#e5e7eb;padding:6px 10px;border-radius:8px;font:12px Arial;border:1px solid #334155}
+  .leaflet-top.leaflet-left{z-index:1500!important}.leaflet-draw{z-index:1600!important}
+</style>
+</head>
+<body>
+<div id="map"></div><div class="coordBox" id="coords">Lat/Lon: -</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script>
+let bridge=null;
+new QWebChannel(qt.webChannelTransport, function(channel){ bridge = channel.objects.bridge; });
+const map = L.map('map', { zoomControl:true }).setView([38.72,35.48], 14);
+const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 20, attribution:'OSM'});
+const esri = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom: 20, attribution:'Esri'});
+const googleSat = L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {maxZoom: 20, attribution:'Google'});
+const googleHybrid = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {maxZoom: 20, attribution:'Google'});
+let baseLayers = {osm, esri, googleSat, googleHybrid};
+googleSat.addTo(map);
+let drawnItems = new L.FeatureGroup(); map.addLayer(drawnItems);
+const drawControl = new L.Control.Draw({
+  position:'topleft',
+  draw:{polyline:false, marker:false, circlemarker:false, polygon:true, rectangle:true, circle:true},
+  edit:{featureGroup:drawnItems, remove:true}
+});
+map.addControl(drawControl);
+function areaOfLatLngs(latlngs){
+  let pts=latlngs.map(p=>map.options.crs.project(L.latLng(p.lat,p.lng)));
+  let area=0; for(let i=0,j=pts.length-1;i<pts.length;j=i++){area+=(pts[j].x*pts[i].y-pts[i].x*pts[j].y)}
+  return Math.abs(area/2);
+}
+function perimeter(latlngs){let d=0; for(let i=0;i<latlngs.length;i++){d += map.distance(latlngs[i], latlngs[(i+1)%latlngs.length]);} return d;}
+function notify(){
+  let layer = drawnItems.getLayers()[0]; if(!layer) return;
+  let gj = layer.toGeoJSON(); let latlngs=[];
+  if(layer instanceof L.Circle){
+    const c=layer.getLatLng(); const r=layer.getRadius();
+    for(let i=0;i<72;i++){let a=i*2*Math.PI/72; let p=L.GeometryUtil.destination(c, a*180/Math.PI, r); latlngs.push(p)}
+    gj={type:'Feature',properties:{type:'circle',radius_m:r},geometry:{type:'Polygon',coordinates:[latlngs.map(p=>[p.lng,p.lat]).concat([[latlngs[0].lng,latlngs[0].lat]])]}};
+  } else if(layer.getLatLngs) { latlngs = layer.getLatLngs()[0]; }
+  let area=latlngs.length?areaOfLatLngs(latlngs):0; let per=latlngs.length?perimeter(latlngs):0;
+  if(bridge) bridge.receiveGeometry(JSON.stringify(gj), area, per);
+}
+map.on(L.Draw.Event.CREATED, function(e){drawnItems.clearLayers(); drawnItems.addLayer(e.layer); notify();});
+map.on(L.Draw.Event.EDITED, notify); map.on(L.Draw.Event.DELETED, function(){ if(bridge) bridge.clearGeometry(); });
+map.on('mousemove', e=>{document.getElementById('coords').innerText=`Lat/Lon: ${e.latlng.lat.toFixed(6)}, ${e.latlng.lng.toFixed(6)}`});
+function setBase(name){ Object.values(baseLayers).forEach(l=>map.removeLayer(l)); baseLayers[name].addTo(map); }
+function gotoCoord(lat, lon, zoom){ map.setView([lat, lon], zoom||17); }
+function clearDrawings(){ drawnItems.clearLayers(); if(bridge) bridge.clearGeometry(); }
+function loadGeoJSON(txt){ try{ let gj=JSON.parse(txt); drawnItems.clearLayers(); let l=L.geoJSON(gj); l.eachLayer(x=>drawnItems.addLayer(x)); map.fitBounds(drawnItems.getBounds()); notify(); }catch(e){ alert(e); } }
+</script>
+</body>
+</html>
